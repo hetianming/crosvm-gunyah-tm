@@ -21,8 +21,9 @@
         android:extractNativeLibs="true"
         android:usesCleartextTraffic="true">
 
+        <!-- 首次启动引导：五项核心全部通过才进主页；已完成则直接进主页 -->
         <activity
-            android:name=".MainActivity"
+            android:name=".OnboardingActivity"
             android:theme="@style/Theme.App.Glass"
             android:configChanges="uiMode"
             android:exported="true">
@@ -31,6 +32,12 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <activity
+            android:name=".MainActivity"
+            android:theme="@style/Theme.App.Glass"
+            android:configChanges="uiMode"
+            android:exported="true" />
 
         <activity
             android:name=".VmDisplayActivity"

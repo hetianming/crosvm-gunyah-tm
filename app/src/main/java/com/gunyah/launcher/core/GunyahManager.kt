@@ -4269,6 +4269,28 @@ done
         return HostMem(mb(kb("MemTotal")), mb(kb("MemAvailable")), mb(kb("MemFree")))
     }
 
+    /**
+     * v1.9.92：按宿主物理内存自适应大页池目标（返回页数，1 页 = 2MB）。
+     * 规则（用户指定）：24GB 版本 → 8GB 池（4096 页）；16GB 版本 → 5GB 池（2560 页）。
+     * MemTotal 读不到或落在中间档时，按阈值就近取，且不低于 5GB 下限（保 Win11 不卡 0x9）。
+     */
+    fun poolTargetPagesByRam(): Int {
+        val total = hostMem().totalMB
+        return when {
+            total >= 22000 -> 4096   // ≈24GB → 8GB 池
+            total in 14000..21999 -> 2560  // ≈16GB → 5GB 池
+            total > 0 && total < 14000 -> 2560  // 小内存保守 5GB，避免低于下限
+            else -> 2560             // 读不到：默认 5GB（原行为）
+        }
+    }
+
+    /** v1.9.92：当前机型推荐池档位文案，用于引导页显示。 */
+    fun poolTierLabel(): String {
+        val total = hostMem().totalMB
+        val gb = if (total > 0) "${total / 1024}GB" else "未知"
+        return "$gb 运行内存 → 推荐 ${poolTargetPagesByRam() * 2 / 1024}GB 大页池"
+    }
+
     fun hugepageState(ctx: Context): HugepageState {
         val kernel = detectKernelVersion()
         val kmi = kmiOf(kernel)
@@ -4574,7 +4596,7 @@ done
      */
     fun ensurePoolSizedFor(targetMemMB: Int): Pair<Boolean, String> {
         if (!hpModuleInstalled()) return false to "大页池模块未安装"
-        // v1.9.75：下限 5120MB（2560 页）——默认 2G 池会让 Win10/11 卡 MEM_ACCEPT 0x9。
+        // 下限 5120MB（2560 页）——默认 2G 池会让 Win10/11 卡 MEM_ACCEPT 0x9。
         val wantPages = maxOf(2560, (targetMemMB + 1) / 2)
         val settings = readHpSettings()
         val curPages = (settings["pool_want"] ?: settings["pool_target"]).orEmpty().toIntOrNull() ?: 0
@@ -4772,9 +4794,10 @@ done
         zip.delete()
         val installed = r.stdout.contains("INSTALLED=Y")
         return if (installed) {
-            // v1.9.26：装好模块后立刻把大页池容量设到 ≥ 默认 4G（PE 装系统门槛），
+            // v1.9.92：装好模块后按本机运行内存自适应设池（24G→8G/16G→5G），
             // 这样重启后模块在开机早期就预留够连续 2MB 页，crosvm --hugepages 才不会 0x9。
-            val (_, poolMsg) = ensurePoolSizedFor(5120)
+            val poolMB = poolTargetPagesByRam() * 2
+            val (_, poolMsg) = ensurePoolSizedFor(poolMB)
             onState("模块已安装；$poolMsg。需重启手机加载内核模块并预留大页池")
             true to "INSTALL_OK_REBOOT"
         } else {

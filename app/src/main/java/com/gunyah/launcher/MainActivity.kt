@@ -525,11 +525,12 @@ class MainActivity : BaseActivity() {
             when {
                 hpNeedResize -> resizePoolAndReboot()
                 hpNeedReboot -> {
-                    // v1.9.75：重启前先确保池目标 ≥5G。很多用户看到「重启手机」直接点，
-                    // 不知道要先设池，结果重启后还是默认 2G 不够用（卡 MEM_ACCEPT 0x9）。
-                    Toast.makeText(this, "正在设置大页池到 5G 并重启…", Toast.LENGTH_SHORT).show()
+                    // v1.9.92：重启前先按本机内存设池（24G→8G/16G→5G）。很多用户看到
+                    // 「重启手机」直接点，不知道要先设池，结果重启后还是默认 2G 不够用。
+                    val poolMB = GunyahManager.poolTargetPagesByRam() * 2
+                    Toast.makeText(this, "正在设置大页池到 ${poolMB / 1024}G 并重启…", Toast.LENGTH_SHORT).show()
                     Thread {
-                        runCatching { GunyahManager.ensurePoolSizedFor(5120) }
+                        runCatching { GunyahManager.ensurePoolSizedFor(poolMB) }
                         runOnUiThread { GunyahManager.rebootDevice() }
                     }.start()
                 }
@@ -956,21 +957,28 @@ class MainActivity : BaseActivity() {
             hpLoaded = info.loaded
             hpNeedReboot = false   // 重新检测即清掉待重启态
             hpNeedResize = false
-            // v1.9.75：池容量下限提到 5G（默认 2G 会让 Win10/11 卡 MEM_ACCEPT 0x9）。
-            val targetMB = maxOf(5120, runCatching { configFor(mode).memMB }.getOrDefault(5120))
+            // v1.9.92：池下限按本机内存自适应（24G→8G/16G→5G），默认 2G 会卡 0x9。
+            val poolFloorMB = GunyahManager.poolTargetPagesByRam() * 2
+            val targetMB = maxOf(poolFloorMB, runCatching { configFor(mode).memMB }.getOrDefault(poolFloorMB))
             val wantPages = (targetMB + 1) / 2
             hpPoolTargetMB = info.poolWantMB * 2      // settings.prop 里的页数 × 2 = MB
             hpPoolAvailMB = info.poolAvailMB
-            // 池目标没设到目标值（含 0 / 读不到）→ 需要设池并重启
+            // 池目标没设到目标值（含 0 / 读不到）
             val targetShort = hpPoolTargetMB < targetMB
+            // v1.9.93：模块已装但池档位不对 → 直接后台自动设池，不再让用户看提示手动点。
+            // 设池只写 settings.prop，开机早期才预留，所以设完只需重启一次即可生效。
+            if (info.installed && targetShort) {
+                runCatching { GunyahManager.ensurePoolSizedFor(targetMB) }
+            }
             runOnUiThread {
                 if (info.installed && targetShort) {
-                    hpNeedResize = true
-                    setHpText("大页池容量不足（需 5G+） · " +
-                            "当前目标 ${hpPoolTargetMB}MB / 需 ≥${targetMB}MB · " +
-                            "点「设池并重启」自动设到 5G，开机早期才留得住连续 2MB")
+                    // 池已自动设好，仍需重启让模块在开机早期预留
+                    hpNeedResize = false
+                    hpNeedReboot = true
+                    setHpText("✓ 大页池已按本机内存自动设为 ${poolFloorMB / 1024}G · " +
+                            "请点「重启手机」开机生效（当前 ${hpPoolTargetMB}MB → ${targetMB}MB）")
                     hpStatus.setTextColor(Glass.statusWarn())
-                    hpAction.text = "设池并重启"
+                    hpAction.text = "重启手机"
                     hpAction.setTextColor(Glass.statusWarn())
                 } else if (ready) {
                     val availTxt = if (hpPoolAvailMB >= 0) "实测 ${hpPoolAvailMB}MB" else "连续页已预留"
@@ -1110,7 +1118,8 @@ class MainActivity : BaseActivity() {
         hpAction.text = "设置中…"
         Toast.makeText(this, "正在设置大页池容量…", Toast.LENGTH_SHORT).show()
         Thread {
-            val targetMB = maxOf(5120, runCatching { configFor(mode).memMB }.getOrDefault(5120))
+            val poolFloorMB = GunyahManager.poolTargetPagesByRam() * 2
+            val targetMB = maxOf(poolFloorMB, runCatching { configFor(mode).memMB }.getOrDefault(poolFloorMB))
             val (changed, msg) = runCatching { GunyahManager.ensurePoolSizedFor(targetMB) }
                 .getOrDefault(false to "设置池容量异常")
             runOnUiThread {
@@ -1168,18 +1177,19 @@ class MainActivity : BaseActivity() {
                 hpAction.isEnabled = true
                 hpProgress.progress = 0
                 if (ok && msg == "INSTALL_OK_REBOOT") {
-                    // v1.9.75：装好模块后立刻把池设到 5G（默认 2G 不够，用户又不知道要手设），
-                    // 这样点「重启手机」时池目标已经是 5G，重启即可一次性到位。
-                    val poolRes = runCatching { GunyahManager.ensurePoolSizedFor(5120) }
+                    // v1.9.92：装好模块后按本机内存自适应设池（24G→8G/16G→5G），
+                    // 这样点「重启手机」时池目标已到位，重启即可一次性到位。
+                    val poolMB = GunyahManager.poolTargetPagesByRam() * 2
+                    val poolRes = runCatching { GunyahManager.ensurePoolSizedFor(poolMB) }
                         .getOrDefault(false to "设池失败")
                     hpNeedReboot = true
                     hpInstalled = true
                     hpAction.text = "重启手机"
                     hpAction.setTextColor(Glass.statusWarn())
-                    setHpText("✓ 大页模块已装 · 池已设 5G · 点「重启手机」开机生效")
-                    setLogText("✓ 大页模块已安装完成\n大页池已自动设为 5G（${poolRes.second}）\n" +
+                    setHpText("✓ 大页模块已装 · 池已设 ${poolMB / 1024}G · 点「重启手机」开机生效")
+                    setLogText("✓ 大页模块已安装完成\n大页池已自动设为 ${poolMB / 1024}G（${poolRes.second}）\n" +
                             "点「重启手机」重启，开机早期预留连续 2MB，再进 PE 装系统。")
-                    Toast.makeText(this, "模块已装 + 池已设 5G，请点「重启手机」", Toast.LENGTH_LONG).show()
+                    Toast.makeText(this, "模块已装 + 池已设 ${poolMB / 1024}G，请点「重启手机」", Toast.LENGTH_LONG).show()
                 } else {
                     Toast.makeText(this, msg, if (ok) Toast.LENGTH_SHORT else Toast.LENGTH_LONG).show()
                     refreshHpStatus()
