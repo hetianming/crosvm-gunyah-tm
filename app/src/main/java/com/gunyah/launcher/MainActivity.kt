@@ -36,6 +36,7 @@ import com.gunyah.launcher.core.Win11IsoDownloader
 import com.gunyah.launcher.core.IsoDownloadService
 import com.gunyah.launcher.core.AppUpdater
 import com.gunyah.launcher.core.UpdateService
+import com.gunyah.launcher.core.DeviceTelemetry
 import com.gunyah.launcher.BuildConfig
 import com.gunyah.launcher.ui.Glass
 import com.gunyah.launcher.ui.GlassBackgroundView
@@ -104,6 +105,7 @@ class MainActivity : BaseActivity() {
     private lateinit var statCells: List<StatCell>
     private val statCellViews = mutableListOf<View>()
     private lateinit var diagSummary: TextView    // 卡片顶部总结（如 5/6 就绪）
+    private lateinit var telemetryText: TextView  // v1.9.114：卡片右上角 CPU/电池/温度实时读数
 
     // 自动检测：进界面/切回前台/定时刷新，不再有手动按钮
     private val diagHandler = Handler(Looper.getMainLooper())
@@ -645,6 +647,17 @@ class MainActivity : BaseActivity() {
                 addView(title)
                 addView(diagSummary, LinearLayout.LayoutParams(0,
                     ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(10f) })
+                // v1.9.114：右上角实时读数（CPU 频率/占用 · 电量 · 温度），右对齐单行
+                telemetryText = TextView(this@MainActivity).apply {
+                    text = "CPU · · ·"; textSize = 11f
+                    setTextColor(Glass.indicator())
+                    gravity = Gravity.END
+                    isSingleLine = true
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                }
+                addView(telemetryText, LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT).apply { gravity = Gravity.END })
             }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(11f) })
             addView(statGrid, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
@@ -989,6 +1002,9 @@ class MainActivity : BaseActivity() {
             // 6. 运行状态
             val vm = runCatching { GunyahManager.vmStatus(this) }
                 .getOrDefault(GunyahManager.VmStatus("unknown"))
+            // v1.9.114：CPU 频率/占用 · 电量 · 温度（后台线程读取，避免卡 UI）
+            val telemetry = runCatching { DeviceTelemetry.read(this@MainActivity) }
+                .getOrDefault(DeviceTelemetry.Info())
 
             runOnUiThread {
                 if (isFinishing) return@runOnUiThread
@@ -1024,6 +1040,10 @@ class MainActivity : BaseActivity() {
                 diagSummary.text = "$ready / 4 前置就绪"
                 diagSummary.setTextColor(if (ready == 4) Glass.statusOk()
                     else if (ready >= 2) Glass.statusWarn() else Glass.statusBad())
+                // 右上角实时读数：高温(≥45°)橙色、充电蓝色，其余主题色
+                telemetryText.text = telemetry.compact()
+                telemetryText.setTextColor(if (telemetry.tempC >= 45) Glass.statusWarn()
+                    else if (telemetry.charging) Glass.indicator() else Glass.textHint())
             }
         }.start()
     }
