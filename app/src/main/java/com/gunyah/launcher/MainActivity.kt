@@ -135,8 +135,6 @@ class MainActivity : BaseActivity() {
         private const val REQ_BOOT = 1004    // v1.9.63：启动控制台返回（失败原因回传主页）
         private const val REQ_BACKUP = 1005  // v1.9.72：选择成品镜像打包为 vmpkg 备份
         private const val SP_NAME = "gunyah_vm"
-        private const val K_LAST_AUTO_CHECK = "last_auto_update_check_ms"   // v1.9.111：自动检测节流
-        private const val AUTO_CHECK_INTERVAL = 30 * 60 * 1000L               // 30 分钟内不重复检测
         private const val K_WIN_DISK = "win11_disk"
         private const val K_LINUX_DISK = "linux_disk"
         private const val K_LINUX_ISO = "linux_iso"       // Linux 安装光盘 ISO
@@ -318,7 +316,6 @@ class MainActivity : BaseActivity() {
         btnImport = glassButton("导入镜像")
         btnIso = glassButton("导入光盘")
         btnBlank = glassButton("系统盘")
-        val btnUpdate = glassButton("检查更新", outlined = true)
         btnBootMode = glassButton("优先 PE 启动（装系统）", outlined = true)
         // v1.9.32：显示切换 + 原生显示合并为一张玻璃卡（左右两半 + 中间竖线），
         // 省下一条按钮的高度让给启动/停止，避免误点。
@@ -350,7 +347,6 @@ class MainActivity : BaseActivity() {
         btnStop.setOnClickListener { stopVm() }
         btnDisplay.setOnClickListener { startActivity(Intent(this, VmDisplayActivity::class.java)) }
         btnGpuLab.setOnClickListener { showGpuLabDialog() }
-        btnUpdate.setOnClickListener { checkForUpdate(manual = true) }
 
         // ---- 模式切换：一张玻璃整卡，左右两半，中间分隔线 ----
         val cardH = (108f * dm.density).toInt()   // 高度从 150 降到 108
@@ -671,12 +667,12 @@ class MainActivity : BaseActivity() {
             addView(row(btnStart, btnStop), LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
-        // 上方：导入镜像 + 光盘 + 系统盘 + 检查更新，固定宽度的小卡片，整行居中
+        // 上方：导入镜像 + 光盘 + 系统盘，固定宽度的小卡片，整行居中
         val otherRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_HORIZONTAL
             val m = (6f * dm.density).toInt()
-            val names = listOf(btnImport, btnIso, btnBlank, btnUpdate)
+            val names = listOf(btnImport, btnIso, btnBlank)
             val bw = ((dm.widthPixels - pad * 2 - m * (names.size - 1)) / names.size)
             names.forEachIndexed { i, v ->
                 addView(v, LinearLayout.LayoutParams(bw, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
@@ -820,8 +816,8 @@ class MainActivity : BaseActivity() {
         refreshHpStatus()
         // v1.9.68：首次启动自动在线下载工具链（不再内置 assets），进度显示在二合一卡第二行
         refreshToolStatus(autoDownload = true)
-        // v1.9.111：首页渲染完后延迟自动检测更新（有新版本才弹框，静默失败不打扰）
-        root.postDelayed({ checkForUpdate(manual = false) }, 2500L)
+        // v1.9.113：每次打开 APP（冷启动）自动检测一次更新（有新版本才弹框，静默失败不打扰）
+        root.postDelayed({ checkForUpdate() }, 2500L)
     }
 
     /**
@@ -874,11 +870,6 @@ class MainActivity : BaseActivity() {
         cardFlipTick.run()
         // v1.9.101：Android 16+ 首次进入引导开启灵动岛（实时通知），只提示一次
         maybeGuidePromotedNotifications()
-        // v1.9.111：从显示器切回主页时补检更新（节流：30 分钟内已检过则跳过）
-        val last = sp.getLong(K_LAST_AUTO_CHECK, 0L)
-        if (System.currentTimeMillis() - last >= AUTO_CHECK_INTERVAL) {
-            checkForUpdate(manual = false)
-        }
     }
 
     /**
@@ -1696,27 +1687,14 @@ class MainActivity : BaseActivity() {
 
     // ==================== v1.9.111：应用自更新（GitHub Release → 下载 → ROOT 静默安装） ====================
 
-    /** 检测更新。manual=true 由「检查更新」按钮触发：清跳过标记、无论结果都提示。 */
-    private fun checkForUpdate(manual: Boolean) {
+    /** 每次打开 APP 自动检测一次更新：有新版本才弹框；无更新或失败都静默，不打扰用户。 */
+    private fun checkForUpdate() {
         if (isFinishing || isDestroyed) return
-        sp.edit().putLong(K_LAST_AUTO_CHECK, System.currentTimeMillis()).apply()
-        if (manual) {
-            AppUpdater.clearSkip(this)
-            Toast.makeText(this, "正在检查更新…", Toast.LENGTH_SHORT).show()
-        }
         AppUpdater.check(this) { result ->
             if (isFinishing || isDestroyed) return@check
-            when (result.state) {
-                AppUpdater.STATE_AVAILABLE -> {
-                    result.info?.let { showUpdateDialog(it) }
-                }
-                AppUpdater.STATE_NO_UPDATE -> {
-                    if (manual) Toast.makeText(this, "当前已是最新版本（${BuildConfig.VERSION_NAME}）", Toast.LENGTH_SHORT).show()
-                }
-                AppUpdater.STATE_FAILED -> {
-                    if (manual) Toast.makeText(this, result.message, Toast.LENGTH_LONG).show()
-                    // 自动检测失败保持静默，不打扰用户
-                }
+            // 仅发现新版本时弹框，其余情况静默
+            if (result.state == AppUpdater.STATE_AVAILABLE) {
+                result.info?.let { showUpdateDialog(it) }
             }
         }
     }
