@@ -12,6 +12,8 @@
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.BIND_DEVICE_ADMIN" />
+    <!-- 应用自更新：ROOT 静默安装为主，系统安装器兜底需要此权限 -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <application
         android:name=".App"
@@ -81,6 +83,12 @@
         <!-- 官方 ISO 后台下载服务（v1.9.100）：前台服务 + Android 16 灵动岛进度通知 -->
         <service
             android:name=".core.IsoDownloadService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <!-- 应用自更新服务（v1.9.111）：下载 APK + 灵动岛进度 + ROOT 静默安装 -->
+        <service
+            android:name=".core.UpdateService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
     </application>

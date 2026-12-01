@@ -34,6 +34,9 @@ import com.gunyah.launcher.core.RootShell
 import com.gunyah.launcher.core.VmpkgExtractor
 import com.gunyah.launcher.core.Win11IsoDownloader
 import com.gunyah.launcher.core.IsoDownloadService
+import com.gunyah.launcher.core.AppUpdater
+import com.gunyah.launcher.core.UpdateService
+import com.gunyah.launcher.BuildConfig
 import com.gunyah.launcher.ui.Glass
 import com.gunyah.launcher.ui.GlassBackgroundView
 import java.io.File
@@ -132,6 +135,8 @@ class MainActivity : BaseActivity() {
         private const val REQ_BOOT = 1004    // v1.9.63：启动控制台返回（失败原因回传主页）
         private const val REQ_BACKUP = 1005  // v1.9.72：选择成品镜像打包为 vmpkg 备份
         private const val SP_NAME = "gunyah_vm"
+        private const val K_LAST_AUTO_CHECK = "last_auto_update_check_ms"   // v1.9.111：自动检测节流
+        private const val AUTO_CHECK_INTERVAL = 30 * 60 * 1000L               // 30 分钟内不重复检测
         private const val K_WIN_DISK = "win11_disk"
         private const val K_LINUX_DISK = "linux_disk"
         private const val K_LINUX_ISO = "linux_iso"       // Linux 安装光盘 ISO
@@ -313,6 +318,7 @@ class MainActivity : BaseActivity() {
         btnImport = glassButton("导入镜像")
         btnIso = glassButton("导入光盘")
         btnBlank = glassButton("系统盘")
+        val btnUpdate = glassButton("检查更新", outlined = true)
         btnBootMode = glassButton("优先 PE 启动（装系统）", outlined = true)
         // v1.9.32：显示切换 + 原生显示合并为一张玻璃卡（左右两半 + 中间竖线），
         // 省下一条按钮的高度让给启动/停止，避免误点。
@@ -344,6 +350,7 @@ class MainActivity : BaseActivity() {
         btnStop.setOnClickListener { stopVm() }
         btnDisplay.setOnClickListener { startActivity(Intent(this, VmDisplayActivity::class.java)) }
         btnGpuLab.setOnClickListener { showGpuLabDialog() }
+        btnUpdate.setOnClickListener { checkForUpdate(manual = true) }
 
         // ---- 模式切换：一张玻璃整卡，左右两半，中间分隔线 ----
         val cardH = (108f * dm.density).toInt()   // 高度从 150 降到 108
@@ -664,13 +671,14 @@ class MainActivity : BaseActivity() {
             addView(row(btnStart, btnStop), LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
-        // 上方：导入镜像 + 光盘按钮，固定宽度的小卡片，整行居中（单个时也保持小卡片大小）
+        // 上方：导入镜像 + 光盘 + 系统盘 + 检查更新，固定宽度的小卡片，整行居中
         val otherRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_HORIZONTAL
             val m = (6f * dm.density).toInt()
-            val bw = ((dm.widthPixels - pad * 2 - m * 2) / 3)
-            listOf(btnImport, btnIso, btnBlank).forEachIndexed { i, v ->
+            val names = listOf(btnImport, btnIso, btnBlank, btnUpdate)
+            val bw = ((dm.widthPixels - pad * 2 - m * (names.size - 1)) / names.size)
+            names.forEachIndexed { i, v ->
                 addView(v, LinearLayout.LayoutParams(bw, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                     if (i > 0) leftMargin = m
                 })
@@ -812,6 +820,8 @@ class MainActivity : BaseActivity() {
         refreshHpStatus()
         // v1.9.68：首次启动自动在线下载工具链（不再内置 assets），进度显示在二合一卡第二行
         refreshToolStatus(autoDownload = true)
+        // v1.9.111：首页渲染完后延迟自动检测更新（有新版本才弹框，静默失败不打扰）
+        root.postDelayed({ checkForUpdate(manual = false) }, 2500L)
     }
 
     /**
@@ -864,6 +874,11 @@ class MainActivity : BaseActivity() {
         cardFlipTick.run()
         // v1.9.101：Android 16+ 首次进入引导开启灵动岛（实时通知），只提示一次
         maybeGuidePromotedNotifications()
+        // v1.9.111：从显示器切回主页时补检更新（节流：30 分钟内已检过则跳过）
+        val last = sp.getLong(K_LAST_AUTO_CHECK, 0L)
+        if (System.currentTimeMillis() - last >= AUTO_CHECK_INTERVAL) {
+            checkForUpdate(manual = false)
+        }
     }
 
     /**
@@ -1677,6 +1692,247 @@ class MainActivity : BaseActivity() {
         btnLocal.setOnClickListener { dialog.dismiss(); pickIso() }
         btnDownload.setOnClickListener { dialog.dismiss(); showOfficialIsoDownloadDialog() }
         dialog.show()
+    }
+
+    // ==================== v1.9.111：应用自更新（GitHub Release → 下载 → ROOT 静默安装） ====================
+
+    /** 检测更新。manual=true 由「检查更新」按钮触发：清跳过标记、无论结果都提示。 */
+    private fun checkForUpdate(manual: Boolean) {
+        if (isFinishing || isDestroyed) return
+        sp.edit().putLong(K_LAST_AUTO_CHECK, System.currentTimeMillis()).apply()
+        if (manual) {
+            AppUpdater.clearSkip(this)
+            Toast.makeText(this, "正在检查更新…", Toast.LENGTH_SHORT).show()
+        }
+        AppUpdater.check(this) { result ->
+            if (isFinishing || isDestroyed) return@check
+            when (result.state) {
+                AppUpdater.STATE_AVAILABLE -> {
+                    result.info?.let { showUpdateDialog(it) }
+                }
+                AppUpdater.STATE_NO_UPDATE -> {
+                    if (manual) Toast.makeText(this, "当前已是最新版本（${BuildConfig.VERSION_NAME}）", Toast.LENGTH_SHORT).show()
+                }
+                AppUpdater.STATE_FAILED -> {
+                    if (manual) Toast.makeText(this, result.message, Toast.LENGTH_LONG).show()
+                    // 自动检测失败保持静默，不打扰用户
+                }
+            }
+        }
+    }
+
+    /** 发现新版本时的玻璃风格弹框：版本 / 更新日志 / 大小 + 立即更新 / 跳过 / 稍后。 */
+    private fun showUpdateDialog(info: AppUpdater.UpdateInfo) {
+        val dm = resources.displayMetrics
+        fun dp(v: Float) = (v * dm.density).toInt()
+        val sizeText = if (info.size > 0) "%.1f MB".format(info.size / 1024f / 1024f) else "约 2.7 MB"
+
+        val title = TextView(this).apply {
+            text = "发现新版本 ${info.tag}"
+            textSize = 19f
+            setTextColor(Glass.textPrimary())
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+        }
+        val meta = TextView(this).apply {
+            text = "当前 ${BuildConfig.VERSION_NAME} → ${info.versionName}  ·  $sizeText"
+            textSize = 12f
+            setTextColor(Glass.indicator())
+            setPadding(0, dp(4f), 0, 0)
+        }
+        val logTitle = TextView(this).apply {
+            text = "更新内容"
+            textSize = 13f
+            setTextColor(Glass.textPrimary())
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            setPadding(0, dp(14f), 0, dp(4f))
+        }
+        val scroll = ScrollView(this).apply {
+            background = Glass.chipPanel(this@MainActivity)
+            setPadding(dp(10f), dp(8f), dp(10f), dp(8f))
+        }
+        val logText = TextView(this).apply {
+            text = info.body.ifBlank { "· 修复若干问题，提升稳定性" }
+            textSize = 12f
+            setTextColor(Glass.textLog())
+            setLineSpacing(3f, 1.2f)
+        }
+        scroll.addView(logText, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+        fun actionButton(label: String, primary: Boolean): Button = Button(this).apply {
+            text = label
+            background = if (primary) Glass.button(this@MainActivity) else Glass.outlinedButton(this@MainActivity)
+            setTextColor(if (primary) Glass.textPrimary() else Glass.indicator())
+            textSize = 13f
+            isAllCaps = false; isSingleLine = true
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            minHeight = dp(44f); maxHeight = dp(44f)
+            layoutParams = LinearLayout.LayoutParams(0, dp(44f), 1f)
+            Glass.crystalTouch(this)
+        }
+        val btnInstall = actionButton("立即更新", primary = true)
+        val btnSkip = actionButton("跳过此版本", primary = false)
+        val btnLater = actionButton("稍后", primary = false)
+
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = Glass.dialogPanel(this@MainActivity)
+            setPadding(dp(20f), dp(20f), dp(20f), dp(16f))
+            addView(title)
+            addView(meta)
+            addView(logTitle)
+            addView(scroll, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(220f)).apply { topMargin = dp(2f) })
+            addView(LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(0, dp(16f), 0, 0)
+                addView(btnInstall)
+                addView(btnSkip, LinearLayout.LayoutParams(0, dp(44f), 1f).apply { leftMargin = dp(6f) })
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(btnLater, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(42f)).apply { topMargin = dp(8f) })
+        }
+
+        val dialog = HapticDialog(this).apply {
+            setContentView(wrapDialogContent(box))
+            window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setCancelable(true); setCanceledOnTouchOutside(true)
+            if (android.os.Build.VERSION.SDK_INT >= 32) {
+                window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+                window?.setBackgroundBlurRadius((28f * dm.density).toInt().coerceAtLeast(1))
+            }
+        }
+        btnLater.setOnClickListener { dialog.dismiss() }
+        btnSkip.setOnClickListener {
+            AppUpdater.skipThisVersion(this@MainActivity, info.tag)
+            dialog.dismiss()
+            Toast.makeText(this, "已跳过 ${info.tag}，下次出现新版本会再提示", Toast.LENGTH_SHORT).show()
+        }
+        btnInstall.setOnClickListener {
+            dialog.dismiss()
+            showUpdateProgressDialog(info)
+            UpdateService.start(this@MainActivity, info)
+        }
+        dialog.show()
+    }
+
+    /** 更新进度弹框：跟随 UpdateService 广播显示下载百分比 / 安装状态，完成后提示重启。 */
+    private fun showUpdateProgressDialog(info: AppUpdater.UpdateInfo) {
+        val dm = resources.displayMetrics
+        fun dp(v: Float) = (v * dm.density).toInt()
+        val title = TextView(this).apply {
+            text = "正在更新到 ${info.tag}"
+            textSize = 18f
+            setTextColor(Glass.textPrimary())
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+        }
+        val pctText = TextView(this).apply {
+            text = "准备中…"
+            textSize = 28f
+            setTextColor(Glass.indicator())
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setPadding(0, dp(18f), 0, dp(6f))
+        }
+        val pb = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progressTintList = android.content.res.ColorStateList.valueOf(Glass.indicator())
+        }
+        val detail = TextView(this).apply {
+            text = "正在连接更新服务器…"
+            textSize = 12f
+            setTextColor(Glass.textHint())
+            gravity = Gravity.CENTER
+            setPadding(0, dp(10f), 0, 0)
+        }
+        val btnCancel = Button(this).apply {
+            text = "取消更新"
+            background = Glass.outlinedButton(this@MainActivity)
+            setTextColor(Glass.indicator())
+            textSize = 13f; isAllCaps = false
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(44f)).apply { topMargin = dp(18f) }
+            Glass.crystalTouch(this)
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = Glass.dialogPanel(this@MainActivity)
+            setPadding(dp(22f), dp(22f), dp(22f), dp(18f))
+            addView(title)
+            addView(pctText)
+            addView(pb, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(10f)))
+            addView(detail)
+            addView(btnCancel)
+        }
+        val dialog = HapticDialog(this).apply {
+            setContentView(wrapDialogContent(box))
+            window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setCancelable(false); setCanceledOnTouchOutside(false)
+        }
+
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                if (intent == null || isFinishing || isDestroyed) return
+                val phase = intent.getStringExtra("phase") ?: return
+                val percent = intent.getIntExtra("percent", 0)
+                val msg = intent.getStringExtra("phaseMsg") ?: ""
+                when (phase) {
+                    "downloading" -> {
+                        pctText.text = "$percent%"
+                        pb.progress = percent
+                        detail.text = msg.ifBlank { "正在下载更新包…" }
+                    }
+                    "installing" -> {
+                        pctText.text = "安装中"
+                        pb.progress = 100
+                        detail.text = "正在安装更新，请勿退出…"
+                        btnCancel.isEnabled = false
+                    }
+                    "done" -> {
+                        pctText.text = "完成"
+                        pb.progress = 100
+                        detail.text = "更新已安装，正在重启应用…"
+                        btnCancel.isEnabled = false
+                        dialog.dismiss()
+                        restartApp()
+                    }
+                    "cancelled" -> {
+                        dialog.dismiss()
+                        Toast.makeText(this@MainActivity, "已取消更新", Toast.LENGTH_SHORT).show()
+                    }
+                    "failed" -> {
+                        val err = intent.getStringExtra("error") ?: msg
+                        dialog.dismiss()
+                        Toast.makeText(this@MainActivity, "更新失败：$err", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }
+        try {
+            registerReceiver(receiver, IntentFilter(UpdateService.ACTION_STATE))
+        } catch (_: Exception) {
+        }
+        btnCancel.setOnClickListener {
+            UpdateService.cancel(this@MainActivity)
+            Toast.makeText(this, "正在取消更新…", Toast.LENGTH_SHORT).show()
+        }
+        dialog.setOnDismissListener {
+            try { unregisterReceiver(receiver) } catch (_: Exception) {}
+        }
+        dialog.show()
+    }
+
+    /** 安装完成后重启到冷启动页，让新版本生效。 */
+    private fun restartApp() {
+        try {
+            val i = packageManager.getLaunchIntentForPackage(packageName)?.apply {
+                addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NEW_TASK)
+            } ?: Intent(this, OnboardingActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(i)
+            Runtime.getRuntime().exit(0)
+        } catch (_: Exception) {
+        }
     }
 
     /**
