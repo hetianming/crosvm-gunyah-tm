@@ -2009,6 +2009,11 @@ SND_TABLE="${sh(snd?.tablePath ?: "")}"
 SND_DEVS="${sh(snd?.outputConfig ?: "")}"
 
 # ---------- 3. 解析 C++ 运行时 (libc++.so) ----------
+# v1.9.96：放宽 __hash_memory 符号硬校验。Android 16/17 新版 libc++ 把该符号
+# 隐藏/内联，老逻辑 grep 找不到就 exit 1，导致工具链完整、环境全就绪的设备
+# （如小米平板8 Pro / 骁龙8至尊版）在启动前误判失败。改为：带符号的照旧 preload
+# （老设备行为完全不变）；找不到则跳过 LD_PRELOAD，交给系统动态链接器按
+# crosvm 的 DT_NEEDED 加载默认 libc++，不再因一个软检查阻断启动。
 SYM="_ZNSt3__113__hash_memoryEPKvm"
 mkdir -p "@DWORK"
 LIBCXX_SO=""
@@ -2023,15 +2028,16 @@ for cand in \
         cp -f "@Dcand" "@DWORK/libc++.so" 2>/dev/null && { LIBCXX_SO="@DWORK/libc++.so"; break; }
     fi
 done
-[ -n "@DLIBCXX_SO" ] || {
-    echo "[!!] 找不到带 @DSYM 的 libc++.so (已查 APEX / 系统 / 工具链目录)"
-    echo "[!!] 请确认工具链已完整解压"
-    exit 1
-}
-echo "[*] 使用 libc++.so: @DLIBCXX_SO"
 # APP 自带 crosvm 运行时依赖 (libgfxstream_backend.so / libvirglrenderer.so / libvncserver.so) 在 bin/lib
 export LD_LIBRARY_PATH="@DDVM/lib:@D{LD_LIBRARY_PATH:-}"
-export LD_PRELOAD="@DLIBCXX_SO"
+if [ -n "@DLIBCXX_SO" ]; then
+    echo "[*] 使用 libc++.so: @DLIBCXX_SO"
+    export LD_PRELOAD="@DLIBCXX_SO"
+else
+    echo "[*] 未找到带 @DSYM 的 libc++.so（新版 Android 已隐藏该符号，非工具链缺失）"
+    echo "[*] 跳过 LD_PRELOAD，crosvm 使用系统默认 libc++ 继续启动"
+    unset LD_PRELOAD 2>/dev/null
+fi
 # v1.2.1 原生显示黑屏修复：本工具链 crosvm 的 simplefb 走 transport=cpu
 # (the bound sink imports no dmabufs)，CPU 路径默认带 damage 跳过优化，UEFI/静态
 # 画面被判「无变化」就不 present → 黑屏。强制每帧都 present，并让每次读都丢弃

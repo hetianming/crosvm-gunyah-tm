@@ -2,8 +2,13 @@ package com.gunyah.launcher
 
 import android.app.Activity
 import android.app.Dialog
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.app.NotificationManager
+import android.provider.Settings
+import android.net.Uri
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
@@ -27,6 +32,8 @@ import android.widget.Toast
 import com.gunyah.launcher.core.GunyahManager
 import com.gunyah.launcher.core.RootShell
 import com.gunyah.launcher.core.VmpkgExtractor
+import com.gunyah.launcher.core.Win11IsoDownloader
+import com.gunyah.launcher.core.IsoDownloadService
 import com.gunyah.launcher.ui.Glass
 import com.gunyah.launcher.ui.GlassBackgroundView
 import java.io.File
@@ -855,6 +862,86 @@ class MainActivity : BaseActivity() {
         // v1.9.70：二合一卡每 3 秒轮播（大页池 ⇄ 工具链）
         cardFlipHandler.removeCallbacks(cardFlipTick)
         cardFlipTick.run()
+        // v1.9.101：Android 16+ 首次进入引导开启灵动岛（实时通知），只提示一次
+        maybeGuidePromotedNotifications()
+    }
+
+    /**
+     * Android 16 的「灵动岛 / 实时更新」通知无法由 APP 静默开启：
+     * canPostPromotedNotifications() 反映的是用户在系统设置里的开关。
+     * 这里仅在 Android 16+ 且尚未开启、且首次进入时弹一次引导，跳转系统设置页。
+     */
+    private fun promotedNotificationsEnabled(): Boolean {
+        if (android.os.Build.VERSION.SDK_INT < 36) return true   // 低版本无此机制，无需引导
+        return try {
+            val nm = getSystemService(NotificationManager::class.java)
+            nm?.canPostPromotedNotifications() ?: true
+        } catch (_: Exception) { true }
+    }
+
+    private fun openPromotedSettings() {
+        try {
+            val i = Intent(Settings.ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS).apply {
+                data = Uri.parse("package:$packageName")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(i)
+        } catch (e: Exception) {
+            // 部分机型该 action 不存在，回退到应用通知设置页
+            try {
+                val i = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                    putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                startActivity(i)
+            } catch (_: Exception) {
+                Toast.makeText(this, "请在系统设置中开启本应用的实时通知", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    private fun maybeGuidePromotedNotifications() {
+        if (promotedNotificationsEnabled()) return
+        val sp = getSharedPreferences("gunyah_vm", Context.MODE_PRIVATE)
+        if (sp.getBoolean("promote_guide_shown", false)) return
+        sp.edit().putBoolean("promote_guide_shown", true).apply()
+        val dm = resources.displayMetrics
+        fun dp(v: Float) = (v * dm.density).toInt()
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = Glass.dialogPanel(this@MainActivity)
+            setPadding(dp(22f), dp(22f), dp(22f), dp(16f))
+            addView(TextView(this@MainActivity).apply {
+                text = "开启灵动岛进度通知"
+                textSize = 18f; setTextColor(Glass.textPrimary())
+                typeface = android.graphics.Typeface.DEFAULT_BOLD
+            })
+            addView(TextView(this@MainActivity).apply {
+                text = "检测到你的系统支持灵动岛（实时通知）。开启后，ISO 下载进度会显示在状态栏摄像头区域，锁屏和通知栏也能看到。\n\n" +
+                       "此开关由系统控制，APP 无法自动开启，需要你手动打开一次：点下方按钮 → 找到 GunyahLauncher → 开启「实时通知 / 灵动岛」。"
+                textSize = 12.5f; setTextColor(Glass.textLog()); setLineSpacing(3f, 1.18f)
+                setPadding(0, dp(12f), 0, dp(6f))
+            })
+        }
+        val go = Button(this).apply {
+            text = "去开启"; background = Glass.button(this@MainActivity)
+            setTextColor(Glass.textPrimary()); isAllCaps = false
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(46f)).apply { topMargin = dp(10f) }
+        }
+        val later = Button(this).apply {
+            text = "稍后"; background = Glass.outlinedButton(this@MainActivity)
+            setTextColor(Glass.indicator()); isAllCaps = false
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(44f)).apply { topMargin = dp(6f) }
+        }
+        box.addView(go); box.addView(later)
+        val d = HapticDialog(this).apply {
+            setContentView(wrapDialogContent(box))
+            window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setCancelable(true); setCanceledOnTouchOutside(true)
+        }
+        go.setOnClickListener { d.dismiss(); openPromotedSettings() }
+        later.setOnClickListener { d.dismiss() }
+        d.show()
     }
 
     override fun onPause() {
@@ -1519,7 +1606,573 @@ class MainActivity : BaseActivity() {
      * 避免下次仍从光盘引导回 PE（用户实测恢复完直接重启导致蓝屏的场景）。
      */
     private fun onIsoClick() {
-        if (curIsoPath().isNotBlank()) removeIso() else pickIso()
+        if (curIsoPath().isNotBlank()) { removeIso(); return }
+        // v1.9.97：未选光盘时给出选择——本地 ISO / 下载官方 Win11 ARM ISO。
+        // 微软官方 Arm64 ISO 直链是 24 小时临时签名链接且下载页需手动选版本，APP 无法
+        // 写死直链直下，故跳转官方下载页；下载完成后回来点「导入光盘」选本地 ISO 即可。
+        showIsoSourceDialog()
+    }
+
+    /** 选择光盘来源：本地 ISO / 官方 Win11 ARM 下载。 */
+    private fun showIsoSourceDialog() {
+        val dm = resources.displayMetrics
+        fun dp(v: Float) = (v * dm.density).toInt()
+        fun choiceButton(label: String): Button = Button(this).apply {
+            text = label
+            background = Glass.button(this@MainActivity)
+            setTextColor(Glass.textPrimary())
+            textSize = 14f
+            isAllCaps = false; isSingleLine = true
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            minHeight = dp(46f); maxHeight = dp(46f)
+            layoutParams = LinearLayout.LayoutParams(0, dp(46f), 1f).apply {
+                leftMargin = dp(6f); rightMargin = dp(6f)
+            }
+            Glass.crystalTouch(this)
+        }
+        val title = TextView(this).apply {
+            text = "选择光盘来源"
+            textSize = 18f; setTextColor(Glass.textPrimary())
+        }
+        val msg = TextView(this).apply {
+            text = "本地 ISO：直接选已下载好的安装镜像（.iso）。\n" +
+                   "下载官方 Win11 ARM：在 APP 内卡片式选择语言版本，直接从微软官方服务器下载官方 ISO。\n" +
+                   "提示：官方多版本 ISO 约 5~6GB，请预留充足存储；多版本 ISO 用产品密钥解锁版本。"
+            textSize = 12.5f; setTextColor(Glass.textLog()); setLineSpacing(3f, 1.18f)
+        }
+        val btnLocal = choiceButton("本地 ISO")
+        val btnDownload = choiceButton("下载官方 Win11 ARM")
+        val btnCancel = choiceButton("取消")
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = Glass.dialogPanel(this@MainActivity)
+            setPadding(dp(22f), dp(22f), dp(22f), dp(14f))
+            addView(title)
+            addView(msg, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(12f); bottomMargin = dp(16f) })
+            addView(LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                addView(btnLocal); addView(btnDownload)
+            }, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ))
+            addView(btnCancel, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(46f)
+            ).apply { topMargin = dp(8f) })
+        }
+        val dialog = HapticDialog(this).apply {
+            setContentView(wrapDialogContent(box))
+            window?.apply {
+                setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+                setLayout((dm.widthPixels * 0.9f).toInt(), LinearLayout.LayoutParams.WRAP_CONTENT)
+                if (android.os.Build.VERSION.SDK_INT >= 32) {
+                    addFlags(android.view.WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+                    setBackgroundBlurRadius((28f * dm.density).toInt().coerceAtLeast(1))
+                }
+            }
+            setCancelable(true); setCanceledOnTouchOutside(true)
+        }
+        btnCancel.setOnClickListener { dialog.dismiss() }
+        btnLocal.setOnClickListener { dialog.dismiss(); pickIso() }
+        btnDownload.setOnClickListener { dialog.dismiss(); showOfficialIsoDownloadDialog() }
+        dialog.show()
+    }
+
+    /**
+     * v1.9.98：APP 内卡片式选择语言版本 → 签发微软官方直链 → 直接下载 ISO。
+     * 不跳浏览器：三步握手 + 官方 API 签发在 [com.gunyah.launcher.core.Win11IsoDownloader] 内完成。
+     */
+    private fun showOfficialIsoDownloadDialog() {
+        val dm = resources.displayMetrics
+        fun dp(v: Float) = (v * dm.density).toInt()
+        var phase = "list"          // list / downloading / done
+        var skusLoaded = false
+        var bigPct: TextView? = null
+        var pbBar: ProgressBar? = null
+        var detailText: TextView? = null
+        var loadSkus: () -> Unit = { }
+        var stateReceiver: BroadcastReceiver? = null
+        fun safeUnregister(r: BroadcastReceiver?) {
+            if (r == null) return
+            try { unregisterReceiver(r) } catch (_: Exception) {}
+        }
+
+        // ---------- 固定头部：图标 + 标题 + 保存路径 ----------
+        val header = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        header.addView(TextView(this).apply {
+            text = "🪟"; textSize = 27f
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            rightMargin = dp(12f)
+        })
+        header.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(TextView(this@MainActivity).apply {
+                text = "下载官方 Win11 ARM 镜像"; textSize = 18f
+                setTextColor(Glass.textPrimary()); typeface = android.graphics.Typeface.DEFAULT_BOLD
+            })
+            addView(TextView(this@MainActivity).apply {
+                text = "保存到 /storage/emulated/0/GunyahLauncher/disks/ISO/"
+                textSize = 11.5f; setTextColor(Glass.indicator())
+                setPadding(0, dp(4f), 0, 0)
+            })
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+        // ---------- 滚动内容 ----------
+        val scroll = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
+        fun openOfficial() {
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW,
+                    Uri.parse("https://www.microsoft.com/zh-cn/software-download/windows11arm64")))
+            } catch (e: Exception) {
+                Toast.makeText(this@MainActivity, "无法打开浏览器，请手动访问 microsoft.com", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        // 连接状态行：转圈等待动画 + 加大字体的状态文字
+        val spinner = ProgressBar(this, null, android.R.attr.progressBarStyleSmall).apply {
+            isIndeterminate = true; visibility = View.VISIBLE
+        }
+        val hint = TextView(this).apply {
+            text = "正在连接微软服务器获取可用版本…"
+            textSize = 15f; setTextColor(Glass.textHint())
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            setPadding(dp(8f), 0, 0, 0)
+        }
+        val hintRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(14f), 0, dp(4f))
+            addView(spinner, LinearLayout.LayoutParams(dp(20f), dp(20f)))
+            addView(hint, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        }
+        // 获取失败时的重试 / 引导官网按钮
+        val retryBtn = Button(this).apply {
+            text = "重试"; textSize = 13f; isAllCaps = false
+            background = Glass.button(this@MainActivity); setTextColor(Glass.textPrimary())
+            layoutParams = LinearLayout.LayoutParams(0, dp(42f), 1f).apply { rightMargin = dp(4f) }
+            Glass.crystalTouch(this)
+        }
+        val failOfficialBtn = Button(this).apply {
+            text = "打开官网下载"; textSize = 13f; isAllCaps = false
+            background = Glass.outlinedButton(this@MainActivity); setTextColor(Glass.indicator())
+            layoutParams = LinearLayout.LayoutParams(0, dp(42f), 1f).apply { leftMargin = dp(4f) }
+            Glass.crystalTouch(this)
+        }
+        val failBox = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; visibility = View.GONE
+            setPadding(0, dp(2f), 0, dp(6f))
+            addView(retryBtn); addView(failOfficialBtn)
+        }
+        // 提示：官方镜像需海外网络；无海外网络引导去官网自行下载
+        val noticeBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; visibility = View.GONE
+            background = Glass.panel(this@MainActivity, 14f)
+            setPadding(dp(12f), dp(10f), dp(12f), dp(10f))
+            addView(TextView(this@MainActivity).apply {
+                text = "ℹ️ 官方镜像需要海外网络"
+                textSize = 13f; setTextColor(Glass.statusWarn())
+                typeface = android.graphics.Typeface.DEFAULT_BOLD
+            })
+            addView(TextView(this@MainActivity).apply {
+                text = "微软官方下载接口的签发与下载需海外网络（请开启加速器/全局代理）。\n" +
+                        "若无海外网络，点下方按钮到微软官网下载 ISO 后，用「引入光盘 → 本地文件」挂载。"
+                textSize = 11.5f; setTextColor(Glass.textHint())
+                setPadding(0, dp(5f), 0, 0)
+            })
+            val officialBtn = Button(this@MainActivity).apply {
+                text = "打开微软官网下载"; textSize = 12.5f; isAllCaps = false
+                background = Glass.outlinedButton(this@MainActivity)
+                setTextColor(Glass.indicator()); Glass.crystalTouch(this)
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(38f)
+                ).apply { topMargin = dp(8f) }
+                setOnClickListener { openOfficial() }
+            }
+            addView(officialBtn)
+        }
+        val listBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val progressBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
+        val successBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; visibility = View.GONE
+            background = Glass.panel(this@MainActivity, 16f)
+            setPadding(dp(16f), dp(16f), dp(16f), dp(16f))
+        }
+        scroll.addView(hintRow)
+        scroll.addView(failBox, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        scroll.addView(noticeBox, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        scroll.addView(listBox, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        scroll.addView(progressBox, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        scroll.addView(successBox, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6f) })
+
+        val bgBtn = Button(this).apply {
+            text = "后台下载"
+            background = Glass.button(this@MainActivity)
+            setTextColor(Glass.textPrimary()); textSize = 14f
+            isAllCaps = false; visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(0, dp(46f), 1f).apply {
+                topMargin = dp(16f); rightMargin = dp(5f)
+            }
+            Glass.crystalTouch(this)
+        }
+        val actionBtn = Button(this).apply {
+            text = "关闭"
+            background = Glass.outlinedButton(this@MainActivity)
+            setTextColor(Glass.indicator()); textSize = 14f
+            isAllCaps = false
+            layoutParams = LinearLayout.LayoutParams(0, dp(46f), 1f).apply {
+                topMargin = dp(16f); leftMargin = dp(5f)
+            }
+            Glass.crystalTouch(this)
+        }
+        val actionRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(bgBtn); addView(actionBtn)
+        }
+        scroll.addView(actionRow, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+        val dialog = HapticDialog(this).apply {
+            setContentView(wrapDialogContentWithHeader(header, scroll))
+            window?.apply {
+                setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+                setLayout((dm.widthPixels * 0.94f).toInt(), LinearLayout.LayoutParams.WRAP_CONTENT)
+                if (android.os.Build.VERSION.SDK_INT >= 32) {
+                    addFlags(android.view.WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+                    setBackgroundBlurRadius((28f * dm.density).toInt().coerceAtLeast(1))
+                }
+            }
+            setCancelable(true); setCanceledOnTouchOutside(false)
+            // 关闭对话框不再中断下载：下载已交给前台服务，后台继续，灵动岛显示进度。
+            setOnDismissListener { safeUnregister(stateReceiver) }
+        }
+
+        fun ui(block: () -> Unit) { runOnUiThread { if (!isFinishing && dialog.isShowing) block() } }
+
+        // 统一底部两个按钮：下载中显示「后台下载 + 取消下载」，其余阶段只显示单个按钮
+        fun setActions(downloading: Boolean, label: String, color: Int) {
+            bgBtn.visibility = if (downloading) View.VISIBLE else View.GONE
+            actionBtn.text = label
+            actionBtn.setTextColor(color)
+            actionBtn.isEnabled = true
+            val ap = actionBtn.layoutParams as LinearLayout.LayoutParams
+            ap.width = if (downloading) 0 else ViewGroup.LayoutParams.MATCH_PARENT
+            ap.weight = if (downloading) 1f else 0f
+            ap.leftMargin = if (downloading) dp(5f) else 0
+            actionBtn.layoutParams = ap
+        }
+
+        // ---------- 进度 UI（由服务广播驱动） ----------
+        fun buildProgressUi() {
+            bigPct = TextView(this).apply {
+                text = "0%"; textSize = 40f; setTextColor(Glass.indicator())
+                typeface = android.graphics.Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER
+            }
+            pbBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+                max = 100; progress = 0; minHeight = dp(14f); maxHeight = dp(14f)
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(14f)
+                ).apply { topMargin = dp(10f) }
+            }
+            detailText = TextView(this).apply {
+                text = "准备中…"; textSize = 12.5f; setTextColor(Glass.textPrimary())
+                gravity = Gravity.CENTER; setPadding(0, dp(8f), 0, 0)
+            }
+            val pathNote = TextView(this).apply {
+                text = "保存位置：${Win11IsoDownloader.PUBLIC_ISO_DIR}/"
+                textSize = 11f; setTextColor(Glass.textHint())
+                gravity = Gravity.CENTER; setPadding(0, dp(6f), 0, 0)
+            }
+            progressBox.removeAllViews()
+            progressBox.addView(bigPct)
+            progressBox.addView(pbBar)
+            progressBox.addView(detailText)
+            progressBox.addView(pathNote)
+        }
+
+        fun etaText(eta: Long): String = when {
+            eta in 0..59 -> "${eta}秒"
+            eta in 60..3600 -> "${eta / 60}分${eta % 60}秒"
+            eta > 3600 -> "${eta / 3600}小时${(eta % 3600) / 60}分"
+            else -> "计算中"
+        }
+
+        fun applyState(p: String, lbl: String, msg: String, pct: Int,
+                       done: Long, total: Long, speed: Float, eta: Long, path: String, err: String) {
+            spinner.visibility = View.GONE
+            failBox.visibility = View.GONE
+            when (p) {
+                "signing", "downloading", "publishing" -> {
+                    if (phase != "downloading") {
+                        phase = "downloading"
+                        listBox.visibility = View.GONE
+                        noticeBox.visibility = View.GONE
+                        successBox.visibility = View.GONE
+                        progressBox.visibility = View.VISIBLE
+                        setActions(true, "取消下载", Glass.statusBad())
+                        buildProgressUi()
+                    }
+                    hint.text = if (lbl.isNotBlank()) "$lbl · $msg" else msg
+                    hint.setTextColor(Glass.statusWarn())
+                    bigPct?.text = "$pct%"
+                    pbBar?.progress = pct
+                    detailText?.text =
+                        "${Win11IsoDownloader.humanSize(done)} / ${Win11IsoDownloader.humanSize(total)}" +
+                        "  ·  ${String.format("%.1f", speed / 1024f / 1024f)} MB/s" +
+                        "  ·  剩余 ${etaText(eta)}"
+                }
+                "done" -> {
+                    if (path.isBlank()) return
+                    phase = "done"
+                    sp.edit().putString(K_WIN_ISO, path).apply()
+                    progressBox.visibility = View.GONE
+                    successBox.visibility = View.VISIBLE
+                    successBox.removeAllViews()
+                    successBox.addView(TextView(this@MainActivity).apply {
+                        text = "✅  下载完成，已自动设为 Win11 安装光盘"
+                        textSize = 14f; setTextColor(Glass.statusOk())
+                        typeface = android.graphics.Typeface.DEFAULT_BOLD
+                    })
+                    successBox.addView(TextView(this@MainActivity).apply {
+                        text = path; textSize = 12f; setTextColor(Glass.textPrimary())
+                        setPadding(0, dp(10f), 0, 0)
+                    })
+                    successBox.addView(TextView(this@MainActivity).apply {
+                        text = "文件已保存到上面的公共目录，在文件管理器里也能看到。\n下一步：新建 C 盘 → 启动进 PE 装系统。"
+                        textSize = 11.5f; setTextColor(Glass.textHint())
+                        setPadding(0, dp(8f), 0, 0)
+                    })
+                    hint.text = "官方 ISO 下载完成"; hint.setTextColor(Glass.statusOk())
+                    setActions(false, "完成", Glass.indicator())
+                    setLogText("✓ 官方 Win11 ARM ISO 已下载并自动挂载为 Win11 光盘\n" +
+                            "保存位置：$path\n下一步可「新建 C 盘」→ 启动进 PE 装系统。")
+                }
+                "cancelled" -> {
+                    // 取消：服务已清除 dl_ 临时文件，这里直接回到版本列表
+                    phase = "list"
+                    progressBox.visibility = View.GONE
+                    successBox.visibility = View.GONE
+                    listBox.visibility = View.VISIBLE
+                    noticeBox.visibility = View.GONE
+                    setActions(false, "关闭", Glass.indicator())
+                    hint.text = "已取消下载并清除下载缓存，可重新选择版本"; hint.setTextColor(Glass.textHint())
+                }
+                "failed" -> {
+                    phase = "list"
+                    progressBox.visibility = View.GONE
+                    successBox.visibility = View.GONE
+                    listBox.visibility = View.VISIBLE
+                    noticeBox.visibility = View.GONE
+                    setActions(false, "关闭", Glass.indicator())
+                    hint.text = "下载失败：${err.take(80)}，请重新选择版本"; hint.setTextColor(Glass.statusBad())
+                }
+            }
+        }
+
+        // 收到服务状态广播 → 驱动对话框 UI
+        stateReceiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                if (intent == null) return
+                val p = intent.getStringExtra("phase") ?: return
+                ui {
+                    applyState(
+                        p,
+                        intent.getStringExtra("label") ?: "",
+                        intent.getStringExtra("phaseMsg") ?: "",
+                        intent.getIntExtra("percent", 0),
+                        intent.getLongExtra("done", 0L),
+                        intent.getLongExtra("total", 0L),
+                        intent.getFloatExtra("speed", 0f),
+                        intent.getLongExtra("eta", -1L),
+                        intent.getStringExtra("path") ?: "",
+                        intent.getStringExtra("error") ?: "",
+                    )
+                }
+            }
+        }
+
+        // ---------- 点卡片：启动后台下载服务 ----------
+        fun startDownload(sku: Win11IsoDownloader.Sku) {
+            phase = "downloading"
+            spinner.visibility = View.GONE
+            failBox.visibility = View.GONE
+            listBox.visibility = View.GONE
+            noticeBox.visibility = View.GONE
+            successBox.visibility = View.GONE
+            progressBox.visibility = View.VISIBLE
+            setActions(true, "取消下载", Glass.statusBad())
+            hint.text = "${sku.label} · 正在准备…"; hint.setTextColor(Glass.statusWarn())
+            buildProgressUi()
+            detailText?.text = "准备中…（关闭本窗口后可在灵动岛通知查看进度）"
+            IsoDownloadService.start(this@MainActivity, sku.id, sku.label)
+        }
+
+        // ---------- 卡片：一个语言版本一张卡 ----------
+        fun addVersionCard(sku: Win11IsoDownloader.Sku) {
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                background = Glass.panel(this@MainActivity, 16f, pressed = true)
+                setPadding(dp(14f), dp(14f), dp(14f), dp(14f))
+                isClickable = true
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(10f) }
+                Glass.crystalTouch(this)
+            }
+            // 语言徽章
+            card.addView(TextView(this).apply {
+                text = when {
+                    sku.language.contains("Simplified") -> "简"
+                    sku.language.contains("Traditional") -> "繁"
+                    sku.language.contains("English") -> "EN"
+                    sku.label.length <= 4 -> sku.label.take(2)
+                    else -> sku.label.take(2)
+                }
+                textSize = 14f; setTextColor(Glass.indicator())
+                typeface = android.graphics.Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER
+                background = Glass.panel(this@MainActivity, 12f)
+                setPadding(dp(6f), dp(8f), dp(6f), dp(8f))
+            }, LinearLayout.LayoutParams(dp(46f), ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(12f) })
+            // 名称 + 说明
+            card.addView(LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(TextView(this@MainActivity).apply {
+                    text = "Windows 11 ARM · ${sku.label}"; textSize = 14.5f
+                    setTextColor(Glass.textPrimary()); typeface = android.graphics.Typeface.DEFAULT_BOLD
+                })
+                addView(TextView(this@MainActivity).apply {
+                    text = "官方多版本 ISO · ${sku.language}"; textSize = 11.5f
+                    setTextColor(Glass.textHint()); setPadding(0, dp(4f), 0, 0)
+                })
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            card.addView(TextView(this).apply {
+                text = "↓"; textSize = 22f; setTextColor(Glass.indicator())
+                typeface = android.graphics.Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER
+            }, LinearLayout.LayoutParams(dp(30f), ViewGroup.LayoutParams.WRAP_CONTENT))
+            card.setOnClickListener { startDownload(sku) }
+            listBox.addView(card)
+        }
+
+        bgBtn.setOnClickListener {
+            // 后台下载：关闭对话框回到首页，下载交给前台服务继续，灵动岛/通知栏显示进度
+            dialog.dismiss()
+            if (promotedNotificationsEnabled()) {
+                Toast.makeText(this@MainActivity, "已转入后台下载，可在灵动岛或通知栏查看进度", Toast.LENGTH_LONG).show()
+            } else {
+                // 未开启灵动岛：提示并引导去设置（普通通知栏仍会显示进度）
+                val box = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    background = Glass.dialogPanel(this@MainActivity)
+                    setPadding(dp(22f), dp(22f), dp(22f), dp(16f))
+                }
+                box.addView(TextView(this@MainActivity).apply {
+                    text = "后台下载已开始"; textSize = 18f; setTextColor(Glass.textPrimary())
+                    typeface = android.graphics.Typeface.DEFAULT_BOLD
+                })
+                box.addView(TextView(this@MainActivity).apply {
+                    text = "下载进度已在通知栏显示。想在状态栏摄像头区域（灵动岛）看到进度，需要开启本应用的实时通知——此开关由系统控制，APP 无法自动开启。"
+                    textSize = 12.5f; setTextColor(Glass.textLog()); setPadding(0, dp(12f), 0, dp(4f)); setLineSpacing(3f, 1.15f)
+                })
+                val g = Button(this@MainActivity).apply {
+                    text = "去开启灵动岛"; background = Glass.button(this@MainActivity)
+                    setTextColor(Glass.textPrimary()); isAllCaps = false
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(46f)).apply { topMargin = dp(12f) }
+                }
+                val c = Button(this@MainActivity).apply {
+                    text = "知道了"; background = Glass.outlinedButton(this@MainActivity)
+                    setTextColor(Glass.indicator()); isAllCaps = false
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(44f)).apply { topMargin = dp(6f) }
+                }
+                box.addView(g); box.addView(c)
+                val gd = HapticDialog(this@MainActivity).apply {
+                    setContentView(wrapDialogContent(box))
+                    window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+                    setCancelable(true); setCanceledOnTouchOutside(true)
+                }
+                g.setOnClickListener { gd.dismiss(); openPromotedSettings() }
+                c.setOnClickListener { gd.dismiss() }
+                gd.show()
+            }
+        }
+
+        actionBtn.setOnClickListener {
+            when (phase) {
+                "downloading" -> {
+                    // 通知服务取消：服务会清除 dl_ 临时文件，再广播 cancelled 让本对话框回列表
+                    IsoDownloadService.cancel(this@MainActivity)
+                    hint.text = "正在取消并清除下载缓存…"; hint.setTextColor(Glass.textHint())
+                    actionBtn.isEnabled = false
+                }
+                else -> dialog.dismiss()
+            }
+        }
+
+        loadSkus = {
+            skusLoaded = false
+            spinner.visibility = View.VISIBLE
+            failBox.visibility = View.GONE
+            noticeBox.visibility = View.GONE
+            hint.text = "正在连接微软服务器获取可用版本…"; hint.setTextColor(Glass.textHint())
+            Thread {
+                try {
+                    val sid = Win11IsoDownloader.handshake()
+                    val skus = Win11IsoDownloader.listSkus(sid)
+                    ui {
+                        spinner.visibility = View.GONE
+                        if (skus.isEmpty()) {
+                            hint.text = "未获取到可用版本，请检查网络后重试"; hint.setTextColor(Glass.statusBad())
+                            failBox.visibility = View.VISIBLE
+                            noticeBox.visibility = View.VISIBLE
+                        } else {
+                            skusLoaded = true
+                            hint.text = "官方可用版本（${skus.size} 个，点击卡片直接下载）："
+                            hint.setTextColor(Glass.textHint())
+                            failBox.visibility = View.GONE
+                            noticeBox.visibility = View.GONE
+                            listBox.removeAllViews()
+                            skus.forEach { addVersionCard(it) }
+                        }
+                    }
+                } catch (e: Exception) {
+                    ui {
+                        spinner.visibility = View.GONE
+                        hint.text = "获取版本失败：${e.message?.take(60)}"
+                        hint.setTextColor(Glass.statusBad())
+                        failBox.visibility = View.VISIBLE
+                        noticeBox.visibility = View.VISIBLE
+                    }
+                }
+            }.apply { isDaemon = true }.start()
+        }
+        retryBtn.setOnClickListener { loadSkus() }
+        failOfficialBtn.setOnClickListener { openOfficial() }
+
+        // 注册服务广播（下载进度/取消/完成）
+        try { registerReceiver(stateReceiver, IntentFilter(IsoDownloadService.ACTION_STATE)) } catch (_: Exception) {}
+
+        dialog.show()
+
+        // 若下载正在进行（对话框曾被关闭、后台仍在下），直接恢复进度界面；否则拉版本列表
+        if (IsoDownloadService.running) {
+            applyState(
+                IsoDownloadService.phase, IsoDownloadService.label, IsoDownloadService.phaseMsg,
+                IsoDownloadService.percent, IsoDownloadService.doneBytes, IsoDownloadService.totalBytes,
+                IsoDownloadService.speedBps, IsoDownloadService.etaSec, IsoDownloadService.resultPath,
+                IsoDownloadService.error,
+            )
+        } else if (IsoDownloadService.phase == "done" && IsoDownloadService.resultPath.isNotBlank()) {
+            applyState("done", IsoDownloadService.label, "", 100, 0, 0, 0f, 0,
+                IsoDownloadService.resultPath, "")
+        } else {
+            loadSkus()
+        }
     }
 
     private fun removeIso() {
