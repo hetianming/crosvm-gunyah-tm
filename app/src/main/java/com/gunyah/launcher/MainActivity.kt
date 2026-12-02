@@ -1056,10 +1056,10 @@ class MainActivity : BaseActivity() {
                 diagSummary.text = "$ready / 4 前置就绪"
                 diagSummary.setTextColor(if (ready == 4) Glass.statusOk()
                     else if (ready >= 2) Glass.statusWarn() else Glass.statusBad())
-                // 长条内实时读数：高温(≥45°)橙色、充电蓝色，其余主题色
+                // 长条内实时读数：电池高温(≥45°)橙色，其余主题色
                 telemetryText.text = telemetry.compact()
-                telemetryText.setTextColor(if (telemetry.maxTempC() >= 45) Glass.statusWarn()
-                    else if (telemetry.charging) Glass.indicator() else Glass.textHint())
+                telemetryText.setTextColor(if (telemetry.batteryTempC >= 45) Glass.statusWarn()
+                    else Glass.textHint())
                 // setText 会重置跑马灯，重新置 selected 让文字继续滚动
                 telemetryText.isSelected = false
                 telemetryText.post { telemetryText.isSelected = true }
