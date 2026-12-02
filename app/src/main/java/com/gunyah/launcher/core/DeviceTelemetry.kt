@@ -18,15 +18,20 @@ object DeviceTelemetry {
         val cpuUsage: Int = -1,        // CPU 占用百分比（-1 表示未知）
         val batteryPct: Int = -1,      // 电量百分比
         val charging: Boolean = false, // 是否充电中
-        val tempC: Int = -1,           // 机身/电池温度 摄氏度
+        val batteryTempC: Int = -1,    // 电池温度 摄氏度（BatteryManager，用户关注项）
+        val socTempC: Int = -1,        // SoC/CPU 峰值温度 摄氏度（仅回退/高温判断用）
     ) {
-        /** 卡片右上角紧凑显示：CPU 3.2GHz/35% · 78% · 38° */
+        /** 右上角滚动显示：CPU 3.2GHz/35% · 电池 78% · 38°C */
         fun compact(): String {
             val cpu = if (cpuUsage >= 0) "$cpuMaxGHz/$cpuUsage%" else cpuMaxGHz
             val bat = if (batteryPct >= 0) "${batteryPct}%" + (if (charging) "+" else "") else "—"
-            val tmp = if (tempC >= 0) "${tempC}°" else "—"
-            return "$cpu · $bat · $tmp"
+            val tmp = if (batteryTempC >= 0) batteryTempC else socTempC
+            val tmpStr = if (tmp >= 0) "${tmp}°C" else "—"
+            return "CPU $cpu · 电池 $bat · $tmpStr"
         }
+
+        /** 高温判断：电池与 SoC 取较高者 */
+        fun maxTempC(): Int = maxOf(batteryTempC, socTempC)
     }
 
     /** 在后台线程调用，返回实时读数；任何读取失败都用「—」占位，不抛异常。 */
@@ -34,7 +39,7 @@ object DeviceTelemetry {
         // 1) 电池：系统广播（sticky），一次拿到电量/充电状态/温度
         var pct = -1
         var charging = false
-        var tempC = -1
+        var battTempC = -1
         runCatching {
             val filter = IntentFilter(Intent.ACTION_BATTERY_CHANGED)
             val battery: Intent? = context.registerReceiver(null, filter)
@@ -45,7 +50,7 @@ object DeviceTelemetry {
                 val plugged = battery.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0)
                 charging = plugged != 0
                 val t = battery.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1)
-                if (t > 0) tempC = t / 10
+                if (t > 0) battTempC = t / 10
             }
         }
 
@@ -98,8 +103,7 @@ object DeviceTelemetry {
             grab("CPU_USE")?.toIntOrNull()?.let { if (it in 0..100) usage = it }
         }
 
-        // 温度优先取 SoC/CPU 温度，回退电池温度
-        if (socTemp > 0) tempC = socTemp
-        return Info(cpuGHz, usage, pct, charging, tempC)
+        // 电池温度与 SoC 温度独立返回：显示以电池温度为准，SoC 仅作高温兜底
+        return Info(cpuGHz, usage, pct, charging, battTempC, socTemp)
     }
 }

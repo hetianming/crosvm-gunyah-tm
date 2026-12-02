@@ -643,21 +643,37 @@ class MainActivity : BaseActivity() {
                 val title = TextView(this@MainActivity).apply {
                     text = "◈ 环境与运行状态"; textSize = 13.5f
                     setTextColor(Glass.textPrimary())
-                }
-                addView(title)
-                addView(diagSummary, LinearLayout.LayoutParams(0,
-                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(10f) })
-                // v1.9.114：右上角实时读数（CPU 频率/占用 · 电量 · 温度），右对齐单行
-                telemetryText = TextView(this@MainActivity).apply {
-                    text = "CPU · · ·"; textSize = 11f
-                    setTextColor(Glass.indicator())
-                    gravity = Gravity.END
                     isSingleLine = true
-                    ellipsize = android.text.TextUtils.TruncateAt.END
                 }
-                addView(telemetryText, LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT).apply { gravity = Gravity.END })
+                addView(title, LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+                // v1.9.115：「4/4 前置就绪」强制单行，避免换行撑高标题行
+                diagSummary.textSize = 10.5f
+                diagSummary.isSingleLine = true
+                diagSummary.ellipsize = android.text.TextUtils.TruncateAt.END
+                addView(diagSummary, LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(6f) })
+                // v1.9.115：右上角长形胶囊边框 + 跑马灯滚动读数，高度 21dp 与标题齐平
+                val telemetryPill = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    background = Glass.chipPanel(this@MainActivity, 999f)
+                    setPadding(dp(9f), 0, dp(9f), 0)
+                }
+                telemetryText = TextView(this@MainActivity).apply {
+                    text = "CPU · 电池 · 温度"; textSize = 10.5f
+                    setTextColor(Glass.indicator())
+                    isSingleLine = true
+                    ellipsize = android.text.TextUtils.TruncateAt.MARQUEE
+                    marqueeRepeatLimit = -1
+                    setHorizontallyScrolling(true)
+                    isSelected = true
+                }
+                telemetryPill.addView(telemetryText, LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                addView(telemetryPill, LinearLayout.LayoutParams(dp(138f), dp(21f)).apply {
+                    leftMargin = dp(6f)
+                })
             }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(11f) })
             addView(statGrid, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1040,10 +1056,13 @@ class MainActivity : BaseActivity() {
                 diagSummary.text = "$ready / 4 前置就绪"
                 diagSummary.setTextColor(if (ready == 4) Glass.statusOk()
                     else if (ready >= 2) Glass.statusWarn() else Glass.statusBad())
-                // 右上角实时读数：高温(≥45°)橙色、充电蓝色，其余主题色
+                // 长条内实时读数：高温(≥45°)橙色、充电蓝色，其余主题色
                 telemetryText.text = telemetry.compact()
-                telemetryText.setTextColor(if (telemetry.tempC >= 45) Glass.statusWarn()
+                telemetryText.setTextColor(if (telemetry.maxTempC() >= 45) Glass.statusWarn()
                     else if (telemetry.charging) Glass.indicator() else Glass.textHint())
+                // setText 会重置跑马灯，重新置 selected 让文字继续滚动
+                telemetryText.isSelected = false
+                telemetryText.post { telemetryText.isSelected = true }
             }
         }.start()
     }

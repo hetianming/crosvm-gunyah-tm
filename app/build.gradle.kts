@@ -13,8 +13,8 @@ android {
         applicationId = "com.gunyah.launcher"
         minSdk = 28
         targetSdk = 28
-        versionCode = 170
-        versionName = "1.9.114"
+        versionCode = 171
+        versionName = "1.9.115"
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
