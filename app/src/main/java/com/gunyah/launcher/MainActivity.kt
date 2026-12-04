@@ -647,12 +647,7 @@ class MainActivity : BaseActivity() {
                 }
                 addView(title, LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-                // v1.9.115：「4/4 前置就绪」强制单行，避免换行撑高标题行
-                diagSummary.textSize = 10.5f
-                diagSummary.isSingleLine = true
-                diagSummary.ellipsize = android.text.TextUtils.TruncateAt.END
-                addView(diagSummary, LinearLayout.LayoutParams(0,
-                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(6f) })
+                // v1.9.118：去掉「4/4 前置就绪」，遥测胶囊改为弹性填充占据该位置
                 // v1.9.115：右上角长形胶囊边框 + 跑马灯滚动读数，高度 21dp 与标题齐平
                 val telemetryPill = LinearLayout(this@MainActivity).apply {
                     orientation = LinearLayout.HORIZONTAL
@@ -671,7 +666,8 @@ class MainActivity : BaseActivity() {
                 }
                 telemetryPill.addView(telemetryText, LinearLayout.LayoutParams(0,
                     ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                addView(telemetryPill, LinearLayout.LayoutParams(dp(138f), dp(21f)).apply {
+                // v1.9.118：去掉 4/4 后遥测胶囊弹性填充，占满该位置；QQ讨论组固定在最右不被截断
+                addView(telemetryPill, LinearLayout.LayoutParams(0, dp(21f), 1f).apply {
                     leftMargin = dp(6f)
                 })
                 // QQ 讨论组纯文字入口（标题同行右侧，无图标），点击进应用内网页拉起 QQ 群
