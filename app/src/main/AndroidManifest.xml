@@ -55,6 +55,14 @@
             android:exported="false"
             android:label="选择镜像文件" />
 
+        <!-- QQ 讨论组：应用内网页打开 QQ 群邀请页，点击加入直接拉起 QQ 客户端 -->
+        <activity
+            android:name=".QqGroupActivity"
+            android:exported="false"
+            android:label="QQ 讨论组"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:theme="@style/Theme.App" />
+
         <!-- 启动控制台：实时 boot.log + 检测 UEFI 自动进显示器 -->
         <activity
             android:name=".BootActivity"

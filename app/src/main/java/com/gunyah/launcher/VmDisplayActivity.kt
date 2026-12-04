@@ -2384,13 +2384,24 @@ class VmDisplayActivity : BaseActivity(), SurfaceHolder.Callback {
         }
         if (ownerReady) {
             runCatching {
-                dpm.setLockTaskPackages(admin, arrayOf(packageName))
+                // v1.9.117：协同白名单——把 GunyahLauncher 与兄弟 AndnuxVM 一起加入。
+                // 一台设备只能有一个 device owner，谁拿到 owner 就让两个 app 都能静默锁定，
+                // 否则另一个 app 会反复弹「应用已固定 / 知道了」系统框。
+                dpm.setLockTaskPackages(admin, arrayOf(packageName, "com.gunyah.andnuxvm"))
                 dpm.setLockTaskFeatures(admin, 0) // LOCK_TASK_FEATURE_NONE
                 Log.i(TAG, "lockTaskFeatures=NONE applied (bottom nav hidden)")
             }
         } else {
             Log.w(TAG, "device owner unavailable; bottom nav bar may cover guest taskbar")
         }
+    }
+
+    /** v1.9.117：本包是否真的在 lock-task 白名单里（系统 dpm 视角）。
+     *  只有它返回 true，startLockTask 才会静默进入 LOCKED 模式；否则必弹「应用已固定」确认框。 */
+    private fun isLockPermitted(): Boolean {
+        val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as? android.app.admin.DevicePolicyManager
+            ?: return false
+        return runCatching { dpm.isLockTaskPermitted(packageName) }.getOrDefault(false)
     }
 
     private fun applySoftLock() {
@@ -2422,8 +2433,15 @@ class VmDisplayActivity : BaseActivity(), SurfaceHolder.Callback {
                 @Suppress("DEPRECATION")
                 runCatching { am?.isInLockTaskMode ?: false }.getOrDefault(false)
             }
-            if (!inLock) runCatching { startLockTask() }
-            Log.i(TAG, "hard lock on (screen pinning, unconditional)")
+            // v1.9.117：只在本包真在白名单里才 startLockTask，否则系统会弹
+            // 「应用已固定 / 知道了 / 不用了」确认框——每次进显示器都弹，很烦。
+            // 未在白名单则跳过硬锁，靠沉浸式 + 手势排除区软件锁兜底，绝不弹框。
+            if (!inLock && isLockPermitted()) {
+                runCatching { startLockTask() }
+                Log.i(TAG, "hard lock on (lock-task LOCKED, silent)")
+            } else {
+                Log.w(TAG, "skip startLockTask: not allowlisted → avoid screen-pinning dialog (soft lock only)")
+            }
         }
         // v1.5.5：上锁后按底部导航条高度重算画面让位，保证 guest 任务栏可点。
         runCatching { updateSurfaceLayout() }
@@ -2459,7 +2477,12 @@ class VmDisplayActivity : BaseActivity(), SurfaceHolder.Callback {
                 @Suppress("DEPRECATION")
                 runCatching { am?.isInLockTaskMode ?: false }.getOrDefault(false)
             }
-            if (!inLock) runCatching { startLockTask() }
+            // v1.9.117：同上，未在白名单就不 startLockTask，杜绝「应用已固定」框。
+            if (!inLock && isLockPermitted()) {
+                runCatching { startLockTask() }
+            } else {
+                Log.w(TAG, "syncSoftLock: skip startLockTask (not allowlisted)")
+            }
         }
         // v1.5.5：默认进入显示器也按底部导航条高度重算让位（任务栏落到可点区）。
         runCatching { updateSurfaceLayout() }

@@ -674,6 +674,19 @@ class MainActivity : BaseActivity() {
                 addView(telemetryPill, LinearLayout.LayoutParams(dp(138f), dp(21f)).apply {
                     leftMargin = dp(6f)
                 })
+                // QQ 讨论组纯文字入口（标题同行右侧，无图标），点击进应用内网页拉起 QQ 群
+                val qqEntry = TextView(this@MainActivity).apply {
+                    text = "QQ讨论组"
+                    textSize = 11f
+                    setTextColor(Glass.indicator())
+                    isSingleLine = true
+                    setPadding(dp(2f), dp(2f), 0, dp(2f))
+                    setOnClickListener { openQqGroup() }
+                }
+                addView(qqEntry, LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    leftMargin = dp(8f)
+                })
             }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(11f) })
             addView(statGrid, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
@@ -847,6 +860,17 @@ class MainActivity : BaseActivity() {
         refreshToolStatus(autoDownload = true)
         // v1.9.113：每次打开 APP（冷启动）自动检测一次更新（有新版本才弹框，静默失败不打扰）
         root.postDelayed({ checkForUpdate() }, 2500L)
+    }
+
+    /**
+     * 打开 QQ 讨论组：用应用内 WebView 直接加载官方邀请页，
+     * 不走系统 ACTION_VIEW，避免弹出「选择浏览器」消歧框。
+     * 网页里的「加入群聊」会触发 mqqapi:// 协议，由 WebView 拦截后拉起 QQ 客户端申请加群。
+     */
+    private fun openQqGroup() {
+        startActivity(Intent(this, QqGroupActivity::class.java).apply {
+            putExtra(QqGroupActivity.EXTRA_URL, "https://qm.qq.com/q/2IZxV7hNWU")
+        })
     }
 
     /**
